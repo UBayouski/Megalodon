@@ -1,0 +1,18 @@
+# personal configuration and data - never commit
+config.toml
+categories.md
+.env
+inbox/
+originals/
+db/
+misses.md
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# claude code - local operator instructions and per-machine settings
+CLAUDE.md
+.claude/settings.local.json

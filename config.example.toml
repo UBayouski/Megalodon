@@ -1,0 +1,69 @@
+# Megalodon configuration.
+#
+# Copy this file to config.toml next to the scripts (or to ~/.megalodon/config.toml, or point
+# MEGALODON_CONFIG at it) and edit. Every key is optional; the values shown are the defaults.
+#
+# Paths accept ~ and environment variables ($HOME, %USERPROFILE%, %OneDrive%). Relative paths are
+# relative to the folder this config file lives in. Forward slashes work on Windows.
+#
+# Secrets do not go here. Put ANTHROPIC_API_KEY in your environment or in a .env file next to this
+# config (see .env.example).
+
+[paths]
+# Drop new scans here (PDF, PNG, JPG, TIF, BMP, WEBP). Files are moved out after ingest.
+inbox = "inbox"
+# Untouched copy of every raw scan under its original name. Never modified by the pipeline.
+originals = "originals"
+# Final home for renamed, categorized files. Point this at a folder your cloud drive syncs, e.g.
+#   "%OneDrive%/Documents/Archive"      Windows OneDrive
+#   "~/Library/CloudStorage/Dropbox/Archive"   macOS Dropbox
+#   "~/Google Drive/Archive"
+archive = "~/Documents/Archive"
+# Subfolder of `archive` for documents whose category is new or uncertain.
+unsorted = "_unsorted"
+# The SQLite database. Delete it to start over.
+db = "db/archive.sqlite"
+# The category list, one `- Name: description` per line.
+categories = "categories.md"
+# Where `ingest --dry-run` writes its plan. Relative to the db folder unless absolute.
+plan = "plan.json"
+
+[ocr]
+# Tesseract language codes, '+'-joined for mixed pages: "eng", "eng+deu", "eng+rus".
+# Each language needs its .traineddata file in the tessdata folder.
+languages = "eng"
+# Render resolution for OCR. 300 is right for typical office scans; 400 for small print.
+dpi = 300
+# Tesseract data folder. Leave empty to auto-detect (TESSDATA_PREFIX, then the usual install paths).
+tessdata = ""
+# A page with fewer characters than this in its text layer is treated as image-only and OCR'd.
+min_chars_per_page = 40
+# Detect pages scanned sideways or upside down and OCR them the right way up. The filed PDF gets a
+# rotation flag so it also displays upright; the original is left as scanned.
+auto_rotate = true
+# OCR output whose share of word-like tokens is below this is re-tried at other rotations.
+min_word_ratio = 0.35
+# Minimum confidence to trust Tesseract's orientation detector (only used when tesseract.exe is installed).
+osd_min_confidence = 1.5
+# Turns to try, in order, when the detector is unavailable or unsure. Put your scanner's usual mistake first.
+rotation_order = [90, 270, 180]
+
+[llm]
+# "claude-cli"  runs `claude -p` on a Claude Code subscription. No API key needed. Good for hundreds of docs.
+# "anthropic"   uses the Anthropic SDK with ANTHROPIC_API_KEY. Cheaper per document, no plan limits,
+#               Batch-capable. Use for large backlogs.
+backend = "claude-cli"
+# Model for the claude-cli backend: sonnet | opus | haiku. Opus gives the best summaries; ingest is one-time.
+model = "sonnet"
+# Model id for the anthropic backend.
+anthropic_model = "claude-opus-5"
+# Characters of document text sent per classification call (~10k tokens).
+max_chars = 40000
+# Below this category confidence a document counts as uncertain.
+min_confidence = 0.7
+# One-step `ingest` only (the --dry-run / --plan flow asks you instead). What to do with a document whose
+# category is new or uncertain:
+#   "unsorted"     file under archive/_unsorted and record a category proposal (safe default)
+#   "auto-create"  trust the model: create the folder, add it to categories.md, flag the doc for review
+#   "best-guess"   never create folders: unknown goes to the first listed category, flagged for review
+on_unknown = "unsorted"
