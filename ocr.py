@@ -59,10 +59,14 @@ def ocr_page(page: fitz.Page, ocr_cfg: dict) -> tuple[str, int]:
     if not ocr_cfg.get("auto_rotate", True):
         return text0, 0
     threshold = float(ocr_cfg.get("min_word_ratio", 0.35))
-    best_text, best_rot, best_score = text0, 0, word_ratio(text0)
-    if best_score >= threshold:
-        return best_text, 0
+    min_clean = float(ocr_cfg.get("min_clean_ratio", 0.75))
+    clean0, score0 = readability(text0)
+    if word_ratio(text0) >= threshold and clean0 >= min_clean:
+        return text0, 0
 
+    # A page read the wrong way up still yields letters ("UOIjeN0}ny"), and a form full of tick boxes
+    # scores low on word_ratio the right way up, so the turns are ranked on well-formed words instead.
+    best_text, best_rot, best_score = text0, 0, score0 * UPRIGHT_BIAS
     candidates: list[int] = []
     osd = osd_rotation(page, ocr_cfg)
     if osd:
@@ -71,10 +75,10 @@ def ocr_page(page: fitz.Page, ocr_cfg: dict) -> tuple[str, int]:
     candidates += [r for r in order if r not in candidates and r != 0]
     for rot in candidates:
         text = _ocr_at(page, rot, ocr_cfg)
-        s = word_ratio(text)
-        if s > best_score:
-            best_text, best_rot, best_score = text, rot, s
-        if osd and rot == osd and s >= threshold:
+        clean, score = readability(text)
+        if clean >= TURN_MIN_CLEAN and score > best_score:
+            best_text, best_rot, best_score = text, rot, score
+        if osd and rot == osd and best_rot == rot and clean >= min_clean:
             break               # the detector was right; no need to try the rest
     return best_text, best_rot
 
@@ -106,6 +110,29 @@ def word_ratio(text: str) -> float:
         return 0.0
     words = [t for t in toks if re.fullmatch(r"[^\W\d_][^\W\d_]{2,}", t)]
     return len(words) / len(toks)
+
+
+UPRIGHT_BIAS = 1.15     # a turn has to read clearly better than the page as scanned to be chosen
+# ...and has to read as text at all. A page in a language Tesseract was not given (Russian read as English)
+# is noise at every turn; without this floor the least bad noise would win and the page would be flipped.
+TURN_MIN_CLEAN = 0.7
+_EDGE_PUNCTUATION = ".,;:!?()[]{}'\"*-_/|\\<>‘’“”#$%&"
+
+
+def readability(text: str) -> tuple[float, float]:
+    """(share of word tokens that are well formed, score for ranking turns of the same page).
+
+    Well formed means letters only, in one of the three ways a real word is cased: lower, UPPER or Title.
+    Text read upside down or sideways comes out as letters in mixed case with symbols inside them. The
+    score is that share times the number of such words, so a turn that produces a handful of tidy
+    fragments does not beat one that reads the whole page."""
+    toks = [t.strip(_EDGE_PUNCTUATION) for t in re.findall(r"\S+", text)]
+    toks = [t for t in toks if len(t) >= 3 and any(ch.isalpha() for ch in t)]
+    if not toks:
+        return 0.0, 0.0
+    good = sum(1 for t in toks if t.isalpha()
+               and (t.islower() or t.isupper() or t.istitle() or t.lower() == t.upper()))
+    return good / len(toks), good * good / len(toks)
 
 
 def find_tesseract() -> str | None:

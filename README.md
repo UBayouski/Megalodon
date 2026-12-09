@@ -80,6 +80,8 @@ python megalodon.py categories list               # categories with document cou
 python megalodon.py categories assign 7 Insurance # move one document (category created if new)
 python megalodon.py categories merge Auto Vehicle # fold a duplicate category
 python megalodon.py categories sync --apply       # after moving or renaming files by hand in the archive
+python megalodon.py fix meta 12 --date 2018-07-20 # correct a date, title or type; the file is renamed to match
+python megalodon.py fix reocr 13 --dry-run        # re-read garbled or upside-down pages from originals/
 ```
 
 `sync` walks the archive folder, recognises every file by content hash, and updates paths, names, and categories in the database to match what you did in Explorer or your cloud drive. Run it without `--apply` to see the differences first.
@@ -113,6 +115,7 @@ Environment variables override the file for the common cases: `MEGALODON_ARCHIVE
 2. Text is read per page. Pages with fewer than `min_chars_per_page` characters are OCR'd. A page scanned sideways or upside down is detected and OCR'd the right way up, and the filed PDF gets a rotation flag so it also displays upright. Images become single-page PDFs.
 3. A copy of the raw scan is written to `originals/`. This folder is never modified afterwards.
 4. One classification call, with the category list and descriptions in the prompt.
+   The text is also compared with every document already in the database and in the same run. The same paper scanned twice has a different hash, so it gets past step 1; when the words and the numbers on at least half the pages match, the plan flags it `possible-duplicate` and names the other document. It is a flag for you to judge, never an automatic skip.
 5. Rows are written to `documents` and `pages` while the file is still in the inbox.
 6. The file is moved to `archive/<Category>/<new name>.pdf`, or to `archive/_unsorted/` if the category is new or confidence is under the threshold. The row is updated with the new path.
 

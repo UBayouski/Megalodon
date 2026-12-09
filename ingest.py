@@ -20,11 +20,13 @@ import hashlib
 import json
 import shutil
 import sys
+import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
 import db
+import dupes
 import llm
 import ocr
 from common import Category, append_category, find_category, load_categories, load_config, slugify, unique_path
@@ -64,6 +66,7 @@ def build_filename(meta: dict) -> str:
 
 def analyse(path: Path, cfg: dict, categories: list[Category]) -> dict:
     """Everything that costs time or money: hash, OCR, classification. Touches no files."""
+    started = time.perf_counter()
     doc = ocr.open_as_pdf(path)
     pages = ocr.extract_pages(doc, cfg["ocr"])
     is_image = path.suffix.lower() in ocr.IMAGE_EXT
@@ -75,7 +78,10 @@ def analyse(path: Path, cfg: dict, categories: list[Category]) -> dict:
           + (f", {turned} turned upright" if turned else "") + f", {len(full_text)} chars")
     if len(full_text.strip()) < 20:
         print(f"[warn] {path.name}: almost no text extracted; check the scan quality")
+    read = time.perf_counter()
     meta = llm.classify(full_text, path.name, categories, cfg["llm"])
+    seconds = {"text": round(read - started, 1), "classify": round(time.perf_counter() - read, 1)}
+    print(f"[time] {path.name}: text {seconds['text']}s, classify {seconds['classify']}s")
 
     min_conf = float(cfg["llm"].get("min_confidence", 0.7))
     match = find_category(categories, meta["category"])
@@ -86,6 +92,7 @@ def analyse(path: Path, cfg: dict, categories: list[Category]) -> dict:
         flags.append(FLAG_LOW)
     return {
         "is_image": is_image,
+        "seconds": seconds,
         "pages": pages,
         "classification": meta,
         "flags": flags,
@@ -207,6 +214,7 @@ def inbox_files(cfg: dict, args) -> list[Path]:
 
 def mode_dry_run(files: list[Path], cfg: dict, con, categories: list[Category], plan_path: Path) -> int:
     items, failed = [], 0
+    known = dupes.Index.from_db(con)     # rescans: same paper, different file, so the hash cannot see them
     for path in files:
         sha = sha256_of(path)
         dup = con.execute("SELECT id, filename FROM documents WHERE sha256=?", (sha,)).fetchone()
@@ -222,9 +230,14 @@ def mode_dry_run(files: list[Path], cfg: dict, con, categories: list[Category], 
             traceback.print_exc(limit=2, file=sys.stderr)
             items.append({"file": str(path), "sha256": sha, "action": "error", "error": str(e)})
             continue
+        near = known.matches(item["pages"])
+        if near:
+            item["flags"].append(dupes.FLAG)
+            item["possible_duplicates"] = near
+        known.add(path.name, item["pages"])
         items.append({"file": str(path), "sha256": sha, "action": "file", **item})
 
-    plan = {"created_at": now(), "categories_at_plan_time": [c.name for c in categories], "items": items}
+    plan ={"created_at": now(), "categories_at_plan_time": [c.name for c in categories], "items": items}
     plan_path.parent.mkdir(parents=True, exist_ok=True)
     plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -239,9 +252,20 @@ def mode_dry_run(files: list[Path], cfg: dict, con, categories: list[Category], 
             d, c = it["decision"], it["classification"]
             flags = ("  [" + ", ".join(it["flags"]) + "]") if it["flags"] else ""
             print(f"{i:>3}  {name:32} -> {d['category']:16} {c['confidence']:.2f}  {d['filename']}{flags}")
+            for m in it.get("possible_duplicates", []):
+                print(f"{'':41}{dupes.describe(m)}")
     n_file = sum(1 for it in items if it["action"] == "file")
+    n_near = sum(1 for it in items if it.get("possible_duplicates"))
     print(f"\nplan written to {plan_path}: {n_file} to file, "
           f"{sum(1 for it in items if it['action'] == 'duplicate')} duplicates, {failed} errors")
+    timed = [it["seconds"] for it in items if it.get("seconds")]
+    if timed:
+        text, classify = sum(s["text"] for s in timed), sum(s["classify"] for s in timed)
+        print(f"time: reading text and OCR {text:.0f}s ({text / len(timed):.1f}s per file), "
+              f"classification {classify:.0f}s ({classify / len(timed):.1f}s per file)")
+    if n_near:
+        print(f"{n_near} look like a rescan of another document: compare each pair and set \"skip\": true "
+              "on the copy you do not want filed")
     print("Edit \"category\" / \"filename\" / \"skip\" per item if needed, then: python ingest.py --plan")
     return 1 if failed else 0
 
@@ -298,6 +322,7 @@ def mode_apply_plan(plan_path: Path, cfg: dict, con, categories: list[Category])
 
 def mode_direct(files: list[Path], cfg: dict, con, categories: list[Category]) -> int:
     ok = failed = 0
+    known = dupes.Index.from_db(con)
     for path in files:
         try:
             sha = sha256_of(path)
@@ -307,6 +332,11 @@ def mode_direct(files: list[Path], cfg: dict, con, categories: list[Category]) -
                 continue
             item = analyse(path, cfg, categories)
             folder, create, needs_review = apply_policy(item, cfg, categories)
+            for m in known.matches(item["pages"]):
+                # nobody is here to ask, so file it and leave it on the review list
+                print(f"[{dupes.FLAG}] {path.name}: {dupes.describe(m)}")
+                needs_review = True
+            known.add(path.name, item["pages"])
             create_desc = None
             if create:
                 create_desc = item["classification"].get("new_category_description") or ""

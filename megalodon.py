@@ -5,6 +5,7 @@
     python megalodon.py ingest ...  same as ingest.py
     python megalodon.py search ...  same as search.py
     python megalodon.py categories ...  same as categories.py
+    python megalodon.py fix ...     same as fix.py
 """
 from __future__ import annotations
 
@@ -163,7 +164,7 @@ def main() -> int:
         return cmd_init(rest)
     if cmd == "doctor":
         return cmd_doctor(rest)
-    if cmd in ("ingest", "search", "categories"):
+    if cmd in ("ingest", "search", "categories", "fix"):
         import importlib
         sys.argv = [f"{cmd}.py", *rest]
         return importlib.import_module(cmd).main()

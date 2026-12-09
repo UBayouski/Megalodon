@@ -43,6 +43,9 @@ min_chars_per_page = 40
 auto_rotate = true
 # OCR output whose share of word-like tokens is below this is re-tried at other rotations.
 min_word_ratio = 0.35
+# Same re-try when the share of well-formed words (letters only, cased lower, UPPER or Title) is below this.
+# Catches pages scanned upside down, which still read as letters.
+min_clean_ratio = 0.75
 # Minimum confidence to trust Tesseract's orientation detector (only used when tesseract.exe is installed).
 osd_min_confidence = 1.5
 # Turns to try, in order, when the detector is unavailable or unsure. Put your scanner's usual mistake first.

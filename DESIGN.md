@@ -81,6 +81,8 @@ Three scripts form the surface. Everything else is a module they share.
 | `llm.py` | Prompt, JSON schema, two backends, normalisation. |
 | `db.py` | Schema and connection. Creates tables and triggers on first use. |
 | `common.py` | Config loading, slugs, category file parsing, unique paths. |
+| `fix.py` | Corrections to a filed document: `meta` changes date, title or type and renames the file to match; `reocr` reads the text again from `originals/` and rebuilds the archived PDF if a page's turn changed. |
+| `dupes.py` | Rescan detection: compares a new document's words and numbers with the database and the current run. Flags, never decides. |
 | `categories.md` | The category list, human-edited, model-read. |
 | `CLAUDE.md` | Operating instructions for the Claude Code session. |
 | `misses.md` | Log of searches that should have hit. Input to the embeddings decision. |
@@ -153,19 +155,20 @@ This is the flow Claude Code drives: it presents the table, asks about flagged i
 
 1. Hash the file. If the hash exists, move the file to `inbox/_duplicates/` and stop.
 2. Open as PDF. Images are converted in memory.
-3. Extract text per page. A page with fewer than `min_chars_per_page` characters in its text layer is OCR'd at `dpi` with `languages`. If the OCR output has too few word-like tokens (`min_word_ratio`), the page was probably scanned sideways: Tesseract's orientation detector is asked first when the executable is present, then the page is OCR'd at the candidate turns and the most word-like result wins. The turn is recorded per page.
+3. Extract text per page. A page with fewer than `min_chars_per_page` characters in its text layer is OCR'd at `dpi` with `languages`. If the OCR output has too few word-like tokens (`min_word_ratio`) or too few well-formed words (`min_clean_ratio`), the page was probably scanned sideways or upside down: Tesseract's orientation detector is asked first when the executable is present, then the page is OCR'd at the candidate turns and the one with the most well-formed words wins. Well-formed means letters only, cased as lower, UPPER or Title; text read upside down still comes out as letters, but in mixed case with symbols inside the words, which is why a plain count of word-like tokens cannot tell the two apart. The turn is recorded per page.
 4. Classify: one call with the joined page text (truncated at `max_chars`), the original filename, and the category list with descriptions.
-5. Decide the folder: from the plan, or from the policy.
-6. Copy the raw file to `originals/`. Insert the `documents` row with `status = ingested` and `current_path` still pointing at the inbox, then the `pages` rows and any proposal. Commit.
-7. Move the file to its folder under its generated name. If any page was turned, the archived copy gets that page's `/Rotate` flag set so viewers show it upright; the original keeps the scan as it came. Update `current_path`, `filename`, `category`, `status`, `filed_at`, and `filed_sha256`, the hash of the archived PDF, which differs from `sha256` when an image was converted or a page was turned. Commit.
+5. Compare the text with every document in the database and every file already seen in this run. A rescan of the same paper has a different hash, so step 1 cannot catch it. Pages are compared one to one: two pages match when they share at least half their words and half their numbers; the numbers (dates, amounts, references) are what separate a rescan from next month's statement or another receipt on the same template. Two documents match when at least half the pages of the shorter one have a matching page in the other, so a scan with a page more or less still matches. The bar is this low because OCR of a dense invoice is noisy: two scans of the same page share only about 60% of their words. `--dry-run` adds the `possible-duplicate` flag and a `possible_duplicates` list to the plan item; the one-step run files the document and sets `needs_review`. Nothing is skipped automatically.
+6. Decide the folder: from the plan, or from the policy.
+7. Copy the raw file to `originals/`. Insert the `documents` row with `status = ingested` and `current_path` still pointing at the inbox, then the `pages` rows and any proposal. Commit.
+8. Move the file to its folder under its generated name. If any page was turned, the archived copy gets that page's `/Rotate` flag set so viewers show it upright; the original keeps the scan as it came. Update `current_path`, `filename`, `category`, `status`, `filed_at`, and `filed_sha256`, the hash of the archived PDF, which differs from `sha256` when an image was converted or a page was turned. Commit.
 
 Failure behaviour:
 
 - OCR or classification error: nothing is written, the file stays in the inbox, the run continues with the next file and exits non-zero at the end.
-- Crash between 6 and 7: a row with `status = ingested` points at the inbox path. The file is still there. Re-running reports it as a duplicate. Recovery is to delete the row or move the file by hand; this is rare enough not to automate.
+- Crash between 7 and 8: a row with `status = ingested` points at the inbox path. The file is still there. Re-running reports it as a duplicate. Recovery is to delete the row or move the file by hand; this is rare enough not to automate.
 - Model refusal or malformed output: two attempts, then the file is skipped with the error printed.
 
-`--dry-run` performs steps 1 through 5 and prints the plan. Use it on every new kind of document.
+`--dry-run` performs steps 1 through 6 and prints the plan. Use it on every new kind of document.
 
 ## 8. Classification contract
 
