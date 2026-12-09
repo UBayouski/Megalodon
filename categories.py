@@ -137,7 +137,7 @@ def cmd_rename(con, cfg, old: str, new: str) -> int:
 
 def cmd_refile(con, cfg, everything: bool) -> int:
     cats = load_categories(cfg["paths"]["categories"])
-    min_conf = float(cfg["llm"].get("min_confidence", 0.6))
+    min_conf = float(cfg["llm"].get("min_confidence", 0.7))
     where = "" if everything else "WHERE status='unsorted'"
     docs = con.execute(f"SELECT id, original_name, category FROM documents {where}").fetchall()
     for d in docs:

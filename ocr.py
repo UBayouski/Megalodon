@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 import fitz  # PyMuPDF
@@ -48,6 +49,33 @@ def extract_pages(doc: fitz.Document, ocr_cfg: dict) -> list[dict]:
             used_ocr = True
         out.append({"page_no": i + 1, "text": _clean(text), "ocr": used_ocr, "rotation": rotation})
     return out
+
+
+BLANK_INK = 0.0005      # measured: a blank scanned sheet 0.00003, the emptiest real page 0.006
+
+
+def ink_ratio(page: fitz.Page) -> float:
+    """Share of pixels clearly darker than the paper, ignoring a 5% margin where scanners leave shadows.
+    Tells a blank sheet from a page OCR could not read (handwriting, a photo, another script).
+    The paper is the median grey level, so a cream or grey sheet is not mistaken for ink."""
+    r = page.rect
+    clip = fitz.Rect(r.x0 + r.width * 0.05, r.y0 + r.height * 0.05, r.x1 - r.width * 0.05, r.y1 - r.height * 0.05)
+    samples = page.get_pixmap(dpi=72, colorspace=fitz.csGRAY, clip=clip, alpha=False).samples
+    if not samples:
+        return 0.0
+    levels = Counter(samples)
+    half, seen, paper = len(samples) / 2, 0, 255
+    for level in range(256):
+        seen += levels.get(level, 0)
+        if seen >= half:
+            paper = level
+            break
+    cut = int(paper * 0.75)
+    return sum(n for level, n in levels.items() if level < cut) / len(samples)
+
+
+def is_blank(doc: fitz.Document) -> bool:
+    return all(ink_ratio(page) < BLANK_INK for page in doc)
 
 
 # ---------------------------------------------------------------- OCR with orientation
@@ -95,6 +123,9 @@ def _ocr_at(page: fitz.Page, rotation: int, ocr_cfg: dict) -> str:
     # dpi= would override the matrix, so bake the scale into the matrix together with the turn
     mat = fitz.Matrix(dpi / 72, dpi / 72).prerotate(rotation)
     pix = page.get_pixmap(matrix=mat)
+    # Without this the PNG is taken to be 96 dpi, the page comes out 3.1 times too large, and the OCR
+    # below renders it again at `dpi`: about ten times the pixels for no better text and twice the time.
+    pix.set_dpi(dpi, dpi)
     img = fitz.open("png", pix.tobytes("png"))
     ipage = img[0]
     tp = ipage.get_textpage_ocr(language=language, dpi=dpi, full=True, tessdata=tessdata)

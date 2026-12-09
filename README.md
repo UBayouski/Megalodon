@@ -64,7 +64,7 @@ Edit `categories.md` to match your life. The descriptions matter more than the n
 The recommended flow is two steps: a dry run that does all the OCR and classification and writes a plan, then an apply that moves files exactly as the plan says.
 
 ```bash
-python megalodon.py ingest --dry-run      # OCR + classify everything in the inbox, write db/plan.json, move nothing
+python megalodon.py ingest --dry-run      # OCR everything, set rescans and blank sheets aside, classify the rest, write db/plan.json, move nothing
 #   ... review the table; edit db/plan.json to change a category or filename, or set "skip": true
 python megalodon.py ingest --plan         # apply the plan: no model calls, files go straight to their folders
 ```
@@ -80,6 +80,7 @@ python megalodon.py categories list               # categories with document cou
 python megalodon.py categories assign 7 Insurance # move one document (category created if new)
 python megalodon.py categories merge Auto Vehicle # fold a duplicate category
 python megalodon.py categories sync --apply       # after moving or renaming files by hand in the archive
+python megalodon.py search --related 12            # documents of the same occasion, vehicle or account
 python megalodon.py fix meta 12 --date 2018-07-20 # correct a date, title or type; the file is renamed to match
 python megalodon.py fix reocr 13 --dry-run        # re-read garbled or upside-down pages from originals/
 ```
@@ -106,12 +107,13 @@ Environment variables override the file for the common cases: `MEGALODON_ARCHIVE
 | `llm.model` | `sonnet` | CLI model: `opus` gives the best summaries and ingest is one-time. |
 | `llm.anthropic_model` | `claude-opus-5` | API model id. |
 | `llm.min_confidence` | `0.7` | Below this a document is flagged `low-confidence` in the plan. |
+| `owner.names` | `[]` | Your own name(s). Kept out of generated file names; the next party is used. |
 | `llm.on_unknown` | `unsorted` | One-step mode only: `unsorted`, `auto-create`, or `best-guess`. |
 | `paths.plan` | `db/plan.json` | Where the dry run writes its plan. |
 
 ## What happens to a file
 
-1. SHA-256 is computed. Known hashes are moved to `inbox/_duplicates/` untouched.
+1. SHA-256 is computed. Known hashes are moved to `inbox/_duplicates/` untouched. A file whose row says `ingested` is a filing that was interrupted: it is completed, not treated as a duplicate.
 2. Text is read per page. Pages with fewer than `min_chars_per_page` characters are OCR'd. A page scanned sideways or upside down is detected and OCR'd the right way up, and the filed PDF gets a rotation flag so it also displays upright. Images become single-page PDFs.
 3. A copy of the raw scan is written to `originals/`. This folder is never modified afterwards.
 4. One classification call, with the category list and descriptions in the prompt.

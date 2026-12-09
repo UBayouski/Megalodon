@@ -29,6 +29,7 @@ DEFAULTS = {
         "min_chars_per_page": 40,
         "auto_rotate": True,
         "min_word_ratio": 0.35,
+        "min_clean_ratio": 0.75,
         "osd_min_confidence": 1.5,
         "rotation_order": [90, 270, 180],
     },
@@ -39,6 +40,9 @@ DEFAULTS = {
         "max_chars": 40000,
         "min_confidence": 0.7,
         "on_unknown": "unsorted",
+    },
+    "owner": {
+        "names": [],
     },
 }
 

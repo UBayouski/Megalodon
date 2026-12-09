@@ -70,3 +70,10 @@ min_confidence = 0.7
 #   "auto-create"  trust the model: create the folder, add it to categories.md, flag the doc for review
 #   "best-guess"   never create folders: unknown goes to the first listed category, flagged for review
 on_unknown = "unsorted"
+
+[owner]
+# Whose archive this is. Every document here is yours, so your name as the party in a file name says
+# nothing: with it listed here the next party is used instead (the dealer, the bank, the clinic).
+# Spell each name the way documents print it; add variants if they differ. Your name stays in the
+# stored parties and remains searchable.
+names = []

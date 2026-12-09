@@ -81,6 +81,7 @@ Three scripts form the surface. Everything else is a module they share.
 | `llm.py` | Prompt, JSON schema, two backends, normalisation. |
 | `db.py` | Schema and connection. Creates tables and triggers on first use. |
 | `common.py` | Config loading, slugs, category file parsing, unique paths. |
+| `search.py --related ID` | Related documents, computed at query time from page text: nothing is stored. A number found only in documents of one date (an invoice or work-order number) marks the same occasion; a number found across dates (VIN, account, customer file, but also a dealer's licence or a part number) marks something longer-lived and ranks below. Phone numbers and anything in more than 15% of the archive are ignored. A stored graph or identifier table was considered and left out: OCR misreads identifiers, raw co-occurrence over-links (one shared number joined 29 of 42 documents), and nothing stored means nothing to keep in step after a re-OCR. |
 | `fix.py` | Corrections to a filed document: `meta` changes date, title or type and renames the file to match; `reocr` reads the text again from `originals/` and rebuilds the archived PDF if a page's turn changed. |
 | `dupes.py` | Rescan detection: compares a new document's words and numbers with the database and the current run. Flags, never decides. |
 | `categories.md` | The category list, human-edited, model-read. |
@@ -100,7 +101,7 @@ Tesseract data is auto-detected from `TESSDATA_PREFIX` and the standard install 
 | Location | Rule |
 |---|---|
 | `inbox/` | Drop zone. PDF, PNG, JPG, TIF, BMP, WEBP. Files leave after ingest. Unsupported extensions are ignored. |
-| `inbox/_duplicates/` | Files whose SHA-256 already exists in `documents`. Left for the person to delete. |
+| `inbox/_duplicates/` | Files whose SHA-256 already exists in `documents`, and rescans the reviewer confirmed in the plan. Left for the person to delete. |
 | `originals/` | Untouched copy of every raw scan under its original name, collision-suffixed. Write-once. |
 | `archive/<Category>/` | Filed documents. Folder name equals the `category` column. |
 | `archive/_unsorted/` | Documents with a new or low-confidence category. Cleared by `categories.py approve` or `refile`. |
@@ -143,7 +144,11 @@ Ingest is split into analysis, which costs time and money and touches no files, 
 
 ### Plan flow (default)
 
-`ingest --dry-run` runs analysis on every inbox file and writes `plan.json`: per file, the hash, the extracted page text, the classification, flags (`new-category`, `low-confidence`), and a `decision` block with the proposed category, filename, and a description for a category that does not exist yet. Nothing moves. The operator reviews the printed table, edits decisions in the plan, and runs `ingest --plan`. Apply re-hashes each file to confirm it is unchanged, creates any category the decisions name, and files. No OCR and no model call happen during apply, so the review can take as long as it needs and the apply is seconds.
+`ingest --dry-run` runs analysis on every inbox file and writes `plan.json`: per file, the hash, the extracted page text, the classification, flags (`new-category`, `low-confidence`, `possible-duplicate`, `low-text`, `same-name`), and a `decision` block with the proposed category, filename, date, type, title and parties, and a description for a category that does not exist yet. What is in `decision` is what gets stored: editing the date or a party there changes the row, and the file name follows unless the reviewer set one of their own.
+
+The dry-run works in three passes. First every file is hashed and read (OCR), with no model call. Then every file is compared with the database and with the rest of the batch, in both directions: a file whose every page is found in another document is a rescan that adds nothing, so it is not classified and its decision is preset to `{"skip": "duplicate", "duplicate_of": ...}`; of two scans with the same pages the later file name is the rescan, of a short and a long one the short one. A sheet with no text and no ink is marked `blank` and left in the inbox. Only then is the rest classified. The plan is written after every file, and a second `--dry-run` picks it up: nothing already read is OCR'd again, nothing already classified is classified again, and decisions are kept. To keep a file the dry-run set aside as a rescan, set its decision to `{"skip": false}` and run `--dry-run` again; only that file is classified. `--fresh` ignores the existing plan, `--classify-all` classifies rescans too.
+
+At `--plan`, `skip: true` leaves a file in the inbox, and `skip: "duplicate"` moves it to `inbox/_duplicates/`, but only after the filing, and only if the document named in `duplicate_of` (a `#id` or a file name from the same plan) is in the archive. Otherwise it stays where it is: the only copy of something is never quarantined. Every move re-checks the file's hash against the plan. Nothing moves. The operator reviews the printed table, edits decisions in the plan, and runs `ingest --plan`. Apply re-hashes each file to confirm it is unchanged, creates any category the decisions name, and files. No OCR and no model call happen during apply, so the review can take as long as it needs and the apply is seconds.
 
 This is the flow Claude Code drives: it presents the table, asks about flagged items, edits the plan, applies. No document is ever parked in a holding folder in this flow.
 
@@ -165,7 +170,7 @@ This is the flow Claude Code drives: it presents the table, asks about flagged i
 Failure behaviour:
 
 - OCR or classification error: nothing is written, the file stays in the inbox, the run continues with the next file and exits non-zero at the end.
-- Crash between 7 and 8: a row with `status = ingested` points at the inbox path. The file is still there. Re-running reports it as a duplicate. Recovery is to delete the row or move the file by hand; this is rare enough not to automate.
+- Failure between 7 and 8 (a locked file, a full disk, a crash): a row with `status = ingested` points at the inbox path and the file is still there. Such a row is not a duplicate. The next run files the document again and `file_document()` picks the row up: it reuses the copy in `originals/`, rewrites the metadata and pages, and completes the move.
 - Model refusal or malformed output: two attempts, then the file is skipped with the error printed.
 
 `--dry-run` performs steps 1 through 6 and prints the plan. Use it on every new kind of document.

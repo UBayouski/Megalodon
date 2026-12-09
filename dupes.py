@@ -56,19 +56,36 @@ def compare(a: list[Fingerprint], b: list[Fingerprint]) -> dict | None:
     """Two documents as lists of page fingerprints. None unless they look like the same document."""
     if not a or not b:
         return None
-    best_a: dict[int, float] = {}       # page of a -> its best score against any page of b
-    hit_b: set[int] = set()
-    for i, page_a in enumerate(a):
+    scores: list[dict[int, float]] = []         # page of a -> {page of b: score} for the pairs that match
+    for page_a in a:
+        row = {}
         for j, page_b in enumerate(b):
             score = page_similarity(page_a, page_b)
             if score is not None:
-                best_a[i] = max(score, best_a.get(i, 0.0))
-                hit_b.add(j)
-    matched = min(len(best_a), len(hit_b))      # one page matching two pages of the other counts once
-    if matched * 2 < min(len(a), len(b)):
+                row[j] = score
+        scores.append(row)
+
+    # Pair the pages off one to one, so a cover sheet that resembles every page of the other document
+    # counts once. Augmenting paths; the documents are a handful of pages each.
+    owner: dict[int, int] = {}                  # page of b -> the page of a it is paired with
+
+    def place(i: int, tried: set[int]) -> bool:
+        for j in sorted(scores[i], key=scores[i].get, reverse=True):
+            if j in tried:
+                continue
+            tried.add(j)
+            if j not in owner or place(owner[j], tried):
+                owner[j] = i
+                return True
+        return False
+
+    for i in range(len(a)):
+        place(i, set())
+    matched = len(owner)
+    if not matched or matched * 2 < min(len(a), len(b)):
         return None
     return {"pages_matched": matched, "pages": [len(a), len(b)],
-            "similarity": round(sum(best_a.values()) / len(best_a), 2)}
+            "similarity": round(sum(scores[i][j] for j, i in owner.items()) / matched, 2)}
 
 
 def fingerprints(texts) -> list[Fingerprint]:
@@ -80,7 +97,8 @@ class Index:
     """Fingerprints of everything a new document can be a rescan of: the database, then this run's files."""
 
     def __init__(self) -> None:
-        self.entries: list[tuple[str, list[Fingerprint]]] = []
+        # (ref, label, page fingerprints, total pages). ref is "#12" for a filed document, else a file name.
+        self.entries: list[tuple[str, str, list[Fingerprint], int]] = []
 
     @classmethod
     def from_db(cls, con) -> "Index":
@@ -92,27 +110,32 @@ class Index:
             texts.setdefault(r["id"], []).append(r["text"])
             labels[r["id"]] = f"#{r['id']} {r['filename'] or r['original_name']}"
         for doc_id, pages in texts.items():
-            index.entries.append((labels[doc_id], fingerprints(pages)))
+            index.entries.append((f"#{doc_id}", labels[doc_id], fingerprints(pages), len(pages)))
         return index
 
-    def add(self, label: str, pages: list[dict]) -> None:
-        self.entries.append((label, fingerprints(p["text"] for p in pages)))
+    def add(self, name: str, pages: list[dict]) -> None:
+        self.entries.append((name, name, fingerprints(p["text"] for p in pages), len(pages)))
 
-    def matches(self, pages: list[dict]) -> list[dict]:
+    def matches(self, pages: list[dict], exclude: str | None = None) -> list[dict]:
         """Known documents this one looks like, closest first:
-        [{"of": label, "pages_matched": 2, "pages": [3, 2], "similarity": 0.61}, ...]
-        `pages` is the number of comparable pages in this document and in the other one."""
+        [{"of": label, "ref": "#12", "pages_matched": 2, "pages": [3, 2], "total_pages": [3, 2],
+          "similarity": 0.61, "contained": False}, ...]
+        `pages` counts the comparable pages of this document and of the other, `total_pages` all of them.
+        `contained` means every page of this document was found in the other: it adds nothing to it."""
         fps = fingerprints(p["text"] for p in pages)
         found = []
-        for label, other in self.entries:
+        for ref, label, other, total in self.entries:
+            if ref == exclude:
+                continue
             result = compare(fps, other)
             if result:
-                found.append({"of": label, **result})
+                found.append({"of": label, "ref": ref, **result, "total_pages": [len(pages), total],
+                              "contained": result["pages_matched"] == len(pages)})
         return sorted(found, key=lambda m: (-m["pages_matched"], -m["similarity"]))
 
 
 def describe(match: dict) -> str:
     """One line for the plan table and the log."""
-    n, (mine, theirs) = match["pages_matched"], match["pages"]
+    n, (mine, theirs) = match["pages_matched"], match.get("total_pages") or match["pages"]
     return (f"{n} page{'s' if n != 1 else ''} also in {match['of']} "
             f"({mine} vs {theirs} pages, {match['similarity']:.0%} of the words)")
