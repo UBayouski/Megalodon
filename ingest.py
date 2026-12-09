@@ -30,6 +30,7 @@ import shutil
 import sys
 import time
 import traceback
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -309,6 +310,24 @@ def inbox_files(cfg: dict, args) -> list[Path]:
     return files[: args.limit] if args.limit else files
 
 
+def worker_counts(cfg: dict) -> tuple[int, int]:
+    """(processes for OCR, classification calls at a time), from [ingest] in the config.
+    OCR defaults to half the logical processors, eight at most; 1 turns the parallelism off."""
+    section = cfg.get("ingest") or {}
+    ocr_workers = int(section.get("ocr_workers", 0)) or min(8, max(1, (os.cpu_count() or 2) // 2))
+    return max(1, ocr_workers), max(1, int(section.get("classify_workers", 3)))
+
+
+def _reader_start() -> None:
+    """Runs once in each OCR process."""
+    os.environ.setdefault("OMP_THREAD_LIMIT", "1")      # one Tesseract thread each: the processes are the parallelism
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def write_plan(plan_path: Path, items: list[dict], categories: list[Category], complete: bool) -> None:
     """Written after every file, so an interrupted run loses one file's work, not the batch."""
     plan = {"created_at": now(), "complete": complete,
@@ -382,43 +401,71 @@ def mode_dry_run(files: list[Path], cfg: dict, con, categories: list[Category], 
     earlier = {} if fresh else previous_items(plan_path)
     items, failed = [], 0
 
+    started = time.perf_counter()
+    ocr_workers, classify_workers = worker_counts(cfg)
+
     # 1. read everything: hashes, text, OCR. No model calls yet.
+    slots: list[dict | None] = []           # one per file, in file order; None while it is being read
+    to_read: list[tuple[int, Path, str]] = []
     for path in files:
         sha = sha256_of(path)
         dup = known_document(con, sha)
         if is_duplicate(dup):
             print(f"[duplicate] {path.name} is already document #{dup['id']} ({dup['filename']})")
-            items.append({"file": str(path), "sha256": sha, "action": "duplicate", "duplicate_of": dup["id"]})
+            slots.append({"file": str(path), "sha256": sha, "action": "duplicate", "duplicate_of": dup["id"]})
         elif (str(path), sha) in earlier:
             print(f"[kept] {path.name}: read in an earlier run")
-            items.append(earlier[(str(path), sha)])
+            slots.append(earlier[(str(path), sha)])
         else:
+            to_read.append((len(slots), path, sha))
+            slots.append(None)
+
+    def done_reading(n: int, path: Path, sha: str, result: dict | None, error: Exception | None) -> None:
+        nonlocal failed
+        if error is not None:
+            failed += 1
+            print(f"[error] {path.name}: {error}", file=sys.stderr)
+            slots[n] = {"file": str(path), "sha256": sha, "action": "error", "error": str(error)}
+        else:
+            slots[n] = {"file": str(path), "sha256": sha, **result}
+        write_plan(plan_path, [s for s in slots if s is not None], categories, complete=False)
+
+    if min(ocr_workers, len(to_read)) > 1:
+        # Tesseract is CPU-bound and PyMuPDF is not thread-safe, so the files are read in separate processes.
+        print(f"reading {len(to_read)} files in {min(ocr_workers, len(to_read))} processes")
+        with ProcessPoolExecutor(max_workers=min(ocr_workers, len(to_read)), initializer=_reader_start) as pool:
+            jobs = {pool.submit(read_text, path, cfg): (n, path, sha) for n, path, sha in to_read}
+            for job in as_completed(jobs):
+                error = job.exception()
+                done_reading(*jobs[job], None if error else job.result(), error)
+    else:
+        for n, path, sha in to_read:
             try:
-                items.append({"file": str(path), "sha256": sha, **read_text(path, cfg)})
+                done_reading(n, path, sha, read_text(path, cfg), None)
             except Exception as e:
-                failed += 1
-                print(f"[error] {path.name}: {e}", file=sys.stderr)
                 traceback.print_exc(limit=2, file=sys.stderr)
-                items.append({"file": str(path), "sha256": sha, "action": "error", "error": str(e)})
-        write_plan(plan_path, items, categories, complete=False)
+                done_reading(n, path, sha, None, e)
+    items = slots
+    read_seconds = time.perf_counter() - started
 
     # 2. rescans, against the database and the whole batch
     mark_rescans(items, con, classify_all)
     write_plan(plan_path, items, categories, complete=False)
 
-    # 3. classify what is left
-    for it in items:
-        if it["action"] != "file" or it["classification"] is not None or it["decision"].get("skip") == "duplicate":
-            continue
-        path = Path(it["file"])
-        try:
-            classify(it, path, cfg, categories)
-        except Exception as e:
-            failed += 1
-            print(f"[error] {path.name}: {e}", file=sys.stderr)
-            traceback.print_exc(limit=2, file=sys.stderr)
-            it.update({"action": "error", "error": str(e)})
-        write_plan(plan_path, items, categories, complete=False)
+    # 3. classify what is left. The call waits on the model, so threads are enough; each item is its own dict.
+    started = time.perf_counter()
+    todo = [it for it in items if it["action"] == "file" and it["classification"] is None
+            and it["decision"].get("skip") != "duplicate"]
+    with ThreadPoolExecutor(max_workers=max(1, min(classify_workers, len(todo) or 1))) as pool:
+        jobs = {pool.submit(classify, it, Path(it["file"]), cfg, categories): it for it in todo}
+        for job in as_completed(jobs):
+            it, error = jobs[job], job.exception()
+            if error is not None:
+                failed += 1
+                print(f"[error] {Path(it['file']).name}: {error}", file=sys.stderr)
+                it.update({"action": "error", "error": str(error)})
+            write_plan(plan_path, items, categories, complete=False)
+    classify_seconds = time.perf_counter() - started
 
     # two files heading for the same name would be told apart only by a _2 suffix
     names: dict[tuple[str, str], list[dict]] = {}
@@ -432,6 +479,9 @@ def mode_dry_run(files: list[Path], cfg: dict, con, categories: list[Category], 
                 it["flags"].append(FLAG_SAME_NAME)
     write_plan(plan_path, items, categories, complete=True)
     print_plan(items, cfg, plan_path, failed)
+    if to_read or todo:
+        print(f"elapsed: reading {read_seconds:.0f}s with up to {ocr_workers} processes, "
+              f"classification {classify_seconds:.0f}s with {classify_workers} at a time")
     return 1 if failed else 0
 
 

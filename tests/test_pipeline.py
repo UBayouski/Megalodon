@@ -225,7 +225,9 @@ class Ingest(unittest.TestCase):
                               "archive": str(self.dir / "archive"), "unsorted": "_unsorted",
                               "db": str(self.dir / "db" / "t.sqlite"), "categories": str(self.dir / "categories.md")},
                     "ocr": {}, "llm": {"min_confidence": 0.7, "on_unknown": "unsorted"},
-                    "owner": {"names": ["Jo Owner"]}}
+                    "owner": {"names": ["Jo Owner"]},
+                    # the stubs live in this process: one reader, but several classification threads
+                    "ingest": {"ocr_workers": 1, "classify_workers": 3}}
         self.con = db.connect(self.cfg["paths"]["db"])
         self.cats = [Category("Home", "house"), Category("Vehicle", "cars")]
         self.plan = self.dir / "db" / "plan.json"

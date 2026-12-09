@@ -77,3 +77,10 @@ on_unknown = "unsorted"
 # Spell each name the way documents print it; add variants if they differ. Your name stays in the
 # stored parties and remains searchable.
 names = []
+
+[ingest]
+# --dry-run reads files in parallel. OCR is CPU-bound, so it runs in separate processes:
+# 0 picks half the logical processors, at most 8; 1 reads one file at a time.
+ocr_workers = 0
+# Classification calls made at the same time. Raise it if your plan's rate limits allow; 1 is one at a time.
+classify_workers = 3

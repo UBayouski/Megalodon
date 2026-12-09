@@ -44,6 +44,10 @@ DEFAULTS = {
     "owner": {
         "names": [],
     },
+    "ingest": {
+        "ocr_workers": 0,
+        "classify_workers": 3,
+    },
 }
 
 TESSDATA_CANDIDATES = [

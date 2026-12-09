@@ -107,6 +107,8 @@ Environment variables override the file for the common cases: `MEGALODON_ARCHIVE
 | `llm.model` | `sonnet` | CLI model: `opus` gives the best summaries and ingest is one-time. |
 | `llm.anthropic_model` | `claude-opus-5` | API model id. |
 | `llm.min_confidence` | `0.7` | Below this a document is flagged `low-confidence` in the plan. |
+| `ingest.ocr_workers` | `0` | Processes reading files at once in `--dry-run`. `0` is half the logical processors, at most 8; `1` is one at a time. |
+| `ingest.classify_workers` | `3` | Classification calls at once in `--dry-run`. |
 | `owner.names` | `[]` | Your own name(s). Kept out of generated file names; the next party is used. |
 | `llm.on_unknown` | `unsorted` | One-step mode only: `unsorted`, `auto-create`, or `best-guess`. |
 | `paths.plan` | `db/plan.json` | Where the dry run writes its plan. |
